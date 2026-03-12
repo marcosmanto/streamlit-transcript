@@ -7,9 +7,26 @@ import streamlit as st
 from faster_whisper import WhisperModel
 from pydub import AudioSegment
 
-st.title("🎙 WhatsApp Conversation Analyzer")
+st.set_page_config(
+    page_title="WhatsApp Conversation Analyzer",
+    page_icon="🎙",
+)
 
-st.write("Envie vários áudios .ogg do WhatsApp e gere uma transcrição estruturada da conversa.")
+st.markdown(
+    """
+    <h1 style="font-size:2.4rem; margin-bottom:0;">
+    🎙 WhatsApp Conversation Analyzer
+    </h1>
+    <p style="font-size:1.1rem; color:gray;">
+    Transcreva múltiplos áudios do WhatsApp e gere uma conversa estruturada.
+    </p>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.caption("Envie vários áudios .ogg do WhatsApp e gere uma transcrição estruturada da conversa.")
+
+st.divider()
 
 # -----------------------------
 # Modelo Whisper
@@ -205,17 +222,28 @@ if uploaded_files:
             txt_output += f"[{t}] {text}\n"
             md_output += f"**[{t}]** {text}\n\n"
 
+        st.divider()
         st.subheader("📜 Transcrição")
 
         st.text_area("Resultado", txt_output, height=400)
 
+        st.divider()
+
+        st.subheader("⬇ Exportar transcrição")
+
         col1, col2, col3 = st.columns(3)
 
         with col1:
-            st.download_button("⬇ TXT", txt_output, file_name="transcricao.txt")
+            st.download_button(
+                "📄 TXT", txt_output, file_name="transcricao.txt", use_container_width=True
+            )
 
         with col2:
-            st.download_button("⬇ Markdown", md_output, file_name="transcricao.md")
+            st.download_button(
+                "📝 Markdown", md_output, file_name="transcricao.md", use_container_width=True
+            )
 
         with col3:
-            st.download_button("⬇ JSON", json_output, file_name="transcricao.json")
+            st.download_button(
+                "🧾 JSON", json_output, file_name="transcricao.json", use_container_width=True
+            )
