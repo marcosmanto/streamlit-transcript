@@ -1,13 +1,11 @@
 import json
 import re
 import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import streamlit as st
 from faster_whisper import WhisperModel
 from pydub import AudioSegment
-from pydub.silence import detect_silence
 
 st.title("🎙 WhatsApp Conversation Analyzer")
 
@@ -93,90 +91,75 @@ def extract_time_str(filename):
 
 
 # -----------------------------
-# Processamento
+# Concatenação de áudios
 # -----------------------------
+def concatenate_audios(files_sorted):
 
+    combined = AudioSegment.empty()
 
-def process_audio(i, file, timeline):
+    offsets = []
+    current_offset = 0
 
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".ogg") as tmp:
-        tmp.write(file.read())
-        path = tmp.name
+    for file in files_sorted:
+        audio = AudioSegment.from_file(file)
 
-    audio = AudioSegment.from_file(path)
-    duration = len(audio) / 1000
+        duration = len(audio) / 1000
 
-    silences = detect_silence(audio, min_silence_len=700, silence_thresh=-45)
-
-    segments, info = model.transcribe(
-        path,
-        beam_size=5,
-        vad_filter=True,
-        vad_parameters=dict(min_silence_duration_ms=500),
-    )
-
-    segments = list(segments)
-
-    results = []
-
-    for seg in segments:
-        start = seg.start
-        text = seg.text.strip()
-
-        results.append(
-            {
-                "audio_index": i + 1,
-                "file": file.name,
-                "time": start,
-                "text": text,
-            }
+        offsets.append(
+            {"file": file.name, "start": current_offset, "end": current_offset + duration}
         )
 
-    if silences:
-        silence_duration = (silences[0][1] - silences[0][0]) / 1000
+        combined += audio
+        current_offset += duration
 
-        results.append(
-            {
-                "audio_index": i + 1,
-                "file": file.name,
-                "time": timeline + duration,
-                "text": f"[silêncio {silence_duration:.1f}s]",
-            }
-        )
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
 
-    return results, duration
+    combined.export(tmp.name, format="wav")
+
+    return tmp.name, offsets
 
 
 if uploaded_files:
     if st.button("🚀 Processar conversa"):
+        # 1️⃣ ordenar arquivos
         files_sorted = sorted(uploaded_files, key=lambda x: extract_datetime(x.name))
 
         progress = st.progress(0, text="Transcrevendo áudios...")
 
-        timeline = 0
+        # 2️⃣ concatenar áudios
+        audio_path, offsets = concatenate_audios(files_sorted)
+
+        progress.progress(0.3, text="Transcrevendo conversa completa...")
+
+        # 4️⃣ separar segmentos por áudio
+        segments, info = model.transcribe(
+            audio_path,
+            beam_size=5,
+            vad_filter=True,
+        )
+
+        segments = list(segments)
 
         conversation = []
 
-        completed = 0
+        # redistribuir segmentos para cada áudio
+        for seg in segments:
+            for idx, off in enumerate(offsets):
+                if off["start"] <= seg.start < off["end"]:
+                    relative_time = seg.start - off["start"]
 
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            futures = []
+                    conversation.append(
+                        {
+                            "audio_index": idx + 1,
+                            "file": off["file"],
+                            "time": relative_time,
+                            "text": seg.text.strip(),
+                        }
+                    )
 
-            for i, file in enumerate(files_sorted):
-                futures.append(executor.submit(process_audio, i, file, timeline))
+                    break
 
-            for future in as_completed(futures):
-                results, duration = future.result()
-
-                conversation.extend(results)
-
-                timeline += duration
-
-                completed += 1
-                progress.progress(
-                    completed / len(files_sorted),
-                    text=f"Processando áudio {completed}/{len(files_sorted)}",
-                )
+        progress.progress(1.0, text="Transcrição finalizada")
 
         conversation = sorted(conversation, key=lambda x: (extract_datetime(x["file"]), x["time"]))
 
@@ -191,6 +174,7 @@ if uploaded_files:
         current_audio = None
         current_day = None
 
+        # 5️⃣ gerar output
         for item in conversation:
             audio_index = item["audio_index"]
             filename = item["file"]
