@@ -6,11 +6,28 @@ from datetime import datetime
 import streamlit as st
 from faster_whisper import WhisperModel
 from pydub import AudioSegment
+from streamlit.components.v1 import html
 
 st.set_page_config(
     page_title="WhatsApp Conversation Analyzer",
     page_icon="🎙",
 )
+
+if "scroll_event" not in st.session_state:
+    st.session_state.scroll_event = 0
+
+if "target" not in st.session_state:
+    st.session_state.target = None
+
+if "player_time" not in st.session_state:
+    st.session_state.player_time = 0
+
+if "conversation" not in st.session_state:
+    st.session_state.conversation = None
+
+if "audio_path" not in st.session_state:
+    st.session_state.audio_path = None
+
 
 st.markdown(
     """
@@ -136,114 +153,325 @@ def concatenate_audios(files_sorted):
     return tmp.name, offsets
 
 
-if uploaded_files:
-    if st.button("🚀 Processar conversa"):
-        # 1️⃣ ordenar arquivos
-        files_sorted = sorted(uploaded_files, key=lambda x: extract_datetime(x.name))
+# ----------------------------
+# BLOCO DE PROCESSAMENTO
+# ----------------------------
+if uploaded_files and st.button("🚀 Processar conversa"):
+    # 1️⃣ ordenar arquivos
+    files_sorted = sorted(uploaded_files, key=lambda x: extract_datetime(x.name))
 
-        progress = st.progress(0, text="Transcrevendo áudios...")
+    progress = st.progress(0, text="Transcrevendo áudios...")
 
-        # 2️⃣ concatenar áudios
-        audio_path, offsets = concatenate_audios(files_sorted)
+    # 2️⃣ concatenar áudios
+    audio_path, offsets = concatenate_audios(files_sorted)
 
-        progress.progress(0.3, text="Transcrevendo conversa completa...")
+    progress.progress(0.3, text="Transcrevendo conversa completa...")
 
-        # 4️⃣ separar segmentos por áudio
-        segments, info = model.transcribe(
-            audio_path,
-            beam_size=5,
-            vad_filter=True,
+    # 4️⃣ separar segmentos por áudio
+    segments, info = model.transcribe(
+        audio_path,
+        beam_size=5,
+        vad_filter=True,
+    )
+
+    segments = list(segments)
+
+    conversation = []
+
+    # redistribuir segmentos para cada áudio
+    for seg in segments:
+        for idx, off in enumerate(offsets):
+            if off["start"] <= seg.start < off["end"]:
+                absolute_time = seg.start
+                relative_time = seg.start - off["start"]
+
+                conversation.append(
+                    {
+                        "audio_index": idx + 1,
+                        "file": off["file"],
+                        "time": relative_time,
+                        "absolute_time": absolute_time,
+                        "text": seg.text.strip(),
+                    }
+                )
+
+                break
+
+    progress.progress(1.0, text="Transcrição finalizada")
+
+    st.session_state.conversation = conversation
+    st.session_state.audio_path = audio_path
+
+# ----------------------------
+# BLOCO DE RENDERIZAÇÃO
+# ----------------------------
+if st.session_state.conversation and st.session_state.audio_path:
+    conversation = st.session_state.conversation
+    audio_path = st.session_state.audio_path
+
+    st.divider()
+    st.subheader("🎧 Áudio completo da conversa")
+
+    st.markdown(
+        """
+    <style>
+
+    .transcript-line {
+        padding: 4px 6px;
+        border-radius: 6px;
+    }
+
+    .transcript-active {
+        background: #ffe08a;
+        font-weight: 600;
+    }
+
+    </style>
+    """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown('<div id="player"></div>', unsafe_allow_html=True)
+
+    with open(audio_path, "rb") as f:
+        st.audio(
+            f.read(),
+            start_time=st.session_state.player_time,
+            autoplay=st.session_state.scroll_event > 0,
         )
 
-        segments = list(segments)
+    # conversation = sorted(conversation, key=lambda x: (extract_datetime(x["file"]), x["time"]))
 
-        conversation = []
+    # ✔ isso usa o tempo real na conversa concatenada.
+    conversation = sorted(conversation, key=lambda x: x["absolute_time"])
 
-        # redistribuir segmentos para cada áudio
-        for seg in segments:
-            for idx, off in enumerate(offsets):
-                if off["start"] <= seg.start < off["end"]:
-                    relative_time = seg.start - off["start"]
+    # -----------------------------
+    # Gerar outputs
+    # -----------------------------
 
-                    conversation.append(
-                        {
-                            "audio_index": idx + 1,
-                            "file": off["file"],
-                            "time": relative_time,
-                            "text": seg.text.strip(),
-                        }
-                    )
+    txt_output = ""
+    md_output = ""
+    json_output = json.dumps(conversation, indent=2, ensure_ascii=False)
 
-                    break
+    current_audio = None
+    current_day = None
 
-        progress.progress(1.0, text="Transcrição finalizada")
+    # 5️⃣ gerar output
 
-        conversation = sorted(conversation, key=lambda x: (extract_datetime(x["file"]), x["time"]))
+    for item in conversation:
+        audio_index = item["audio_index"]
+        filename = item["file"]
 
-        # -----------------------------
-        # Gerar outputs
-        # -----------------------------
+        audio_date = extract_datetime(filename).date()
 
-        txt_output = ""
-        md_output = ""
-        json_output = json.dumps(conversation, indent=2, ensure_ascii=False)
+        if current_day != audio_date:
+            day_header = f"📅 {audio_date.strftime('%d/%m/%Y')}"
 
-        current_audio = None
-        current_day = None
+            txt_output += f"\n{day_header}\n"
+            md_output += f"\n## {day_header}\n\n"
 
-        # 5️⃣ gerar output
-        for item in conversation:
-            audio_index = item["audio_index"]
-            filename = item["file"]
+            st.markdown(f"## {day_header}")
 
-            audio_date = extract_datetime(filename).date()
+            current_day = audio_date
 
-            if current_day != audio_date:
-                day_header = f"\n📅 {audio_date.strftime('%d/%m/%Y')}\n"
+        if current_audio != audio_index:
+            time_str = extract_time_str(filename)
 
-                txt_output += day_header
-                md_output += f"\n## 📅 {audio_date.strftime('%d/%m/%Y')}\n\n"
+            header = f"🎧 Áudio {audio_index} — {time_str}"
 
-                current_day = audio_date
+            txt_output += f"\n{header}\n"
+            md_output += f"\n### {header}\n\n"
 
-            if current_audio != audio_index:
-                time_str = extract_time_str(filename)
+            st.markdown(f"### {header}")
 
-                header = f"\n🎧 Áudio {audio_index} — {time_str} ({filename})\n"
+            current_audio = audio_index
 
-                txt_output += header
-                md_output += f"\n### 🎧 Áudio {audio_index} — {time_str} ({filename})\n\n"
+        t = format_time(item["time"])
+        text = item["text"]
 
-                current_audio = audio_index
+        txt_output += f"[{t}] {text}\n"
+        md_output += f"**[{t}]** {text}\n\n"
 
-            t = format_time(item["time"])
-            text = item["text"]
-
-            txt_output += f"[{t}] {text}\n"
-            md_output += f"**[{t}]** {text}\n\n"
-
-        st.divider()
-        st.subheader("📜 Transcrição")
-
-        st.text_area("Resultado", txt_output, height=400)
-
-        st.divider()
-
-        st.subheader("⬇ Exportar transcrição")
-
-        col1, col2, col3 = st.columns(3)
+        col1, col2 = st.columns([2.5, 10])
 
         with col1:
-            st.download_button(
-                "📄 TXT", txt_output, file_name="transcricao.txt", use_container_width=True
-            )
+            if st.button(f"▶ {t}", key=f"jump_{item['absolute_time']}", use_container_width=True):
+                st.session_state.target = "player"
+                st.session_state.scroll_event += 1
+                st.session_state.player_time = int(item["absolute_time"])
+                st.rerun()
 
         with col2:
-            st.download_button(
-                "📝 Markdown", md_output, file_name="transcricao.md", use_container_width=True
+            st.markdown(
+                f'<div class="transcript-line" data-start="{item["absolute_time"]}">{text}</div>',
+                unsafe_allow_html=True,
             )
 
-        with col3:
-            st.download_button(
-                "🧾 JSON", json_output, file_name="transcricao.json", use_container_width=True
-            )
+    # st.divider()
+    # st.subheader("📜 Transcrição")
+
+    # st.text_area("Resultado", txt_output, height=400)
+
+    st.divider()
+
+    st.subheader("⬇ Exportar transcrição")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.download_button(
+            "📄 TXT", txt_output, file_name="transcricao.txt", use_container_width=True
+        )
+
+    with col2:
+        st.download_button(
+            "📝 Markdown", md_output, file_name="transcricao.md", use_container_width=True
+        )
+
+    with col3:
+        st.download_button(
+            "🧾 JSON", json_output, file_name="transcricao.json", use_container_width=True
+        )
+
+# JS scroll
+html(
+    f"""
+<script>
+
+const container = window.parent.document.querySelector('[data-testid="stMain"]');
+
+const target = window.parent.document.getElementById("{st.session_state.target}");
+
+if(container && target) {{
+
+    const rect = target.getBoundingClientRect();
+
+    const offset = rect.top + container.scrollTop - 120;
+
+    container.scrollTo({{
+        top: offset,
+        behavior: "smooth"
+    }});
+
+}}
+
+console.log("scroll event", {st.session_state.scroll_event});
+
+</script>
+""",
+    height=0,
+)
+
+html(
+    f"""
+<script>
+
+window.scrollEvent = {st.session_state.scroll_event};
+
+const parentDoc = window.parent.document
+const audio = parentDoc.querySelector("audio")
+
+if(audio){{
+
+    const container = parentDoc.querySelector('[data-testid="stMain"]')
+    const player = audio.parentElement
+
+    const playerWidth = player.offsetWidth
+    const initialTop = player.getBoundingClientRect().top + container.scrollTop
+
+    console.log("sticky init", window.scrollEvent)
+
+    container.addEventListener("scroll", () => {{
+
+        if(container.scrollTop > initialTop - 20){{
+
+            player.style.position = "fixed"
+            player.style.top = "60px"
+            player.style.zIndex = "9998"
+            player.style.background = "white"
+            player.style.padding = "8px"
+            player.style.borderRadius = "8px"
+            player.style.boxShadow = "0 2px 6px rgba(0,0,0,0.15)"
+            player.style.width = playerWidth + "px"
+
+        }} else {{
+
+            player.style.position = "relative"
+            player.style.top = "auto"
+            player.style.boxShadow = "none"
+
+        }}
+
+    }})
+
+}}
+
+</script>
+""",
+    height=0,
+)
+
+html(
+    f"""
+<script>
+
+window.scrollEvent = {st.session_state.scroll_event};
+
+const parentDoc = window.parent.document
+const audio = parentDoc.querySelector("audio")
+
+if(audio){{
+
+    const container = parentDoc.querySelector('[data-testid="stMain"]')
+    const lines = parentDoc.querySelectorAll(".transcript-line")
+
+    let lastActive = null
+
+    audio.addEventListener("timeupdate", () => {{
+
+        const t = audio.currentTime
+        let current = null
+
+        lines.forEach(line => {{
+
+            const start = parseFloat(line.dataset.start)
+
+            if(t >= start){{
+                current = line
+            }}
+
+            line.classList.remove("transcript-active")
+
+        }})
+
+        if(current){{
+
+            current.classList.add("transcript-active")
+
+            if(current !== lastActive){{
+
+                const rect = current.getBoundingClientRect()
+                const viewHeight = window.innerHeight
+
+                if(rect.top < 120 || rect.bottom > viewHeight - 120){{
+
+                    current.scrollIntoView({{
+                        behavior: "smooth",
+                        block: "center"
+                    }})
+
+                }}
+
+                lastActive = current
+            }}
+
+        }}
+
+    }})
+
+}}
+
+</script>
+""",
+    height=0,
+)
